@@ -881,7 +881,7 @@ Flags, permissions, hardware registers, network headers, hash functions, compres
 | `a & b` | AND | `0b1100 & 0b1010` | `0b1000` |
 | `a \| b` | OR | `0b1100 \| 0b1010` | `0b1110` |
 | `a ^ b` | XOR | `0b1100 ^ 0b1010` | `0b0110` |
-| `~a` | NOT (flip all) | `~0b00001111` | `0b11110000` |
+| `~a` | NOT (flip all) | `(uint8_t)~0b00001111` | `0b11110000` |
 | `a << n` | shift left | `1 << 3` | `0b1000` (8) |
 | `a >> n` | shift right | `0b1000 >> 2` | `0b0010` |
 
@@ -912,6 +912,7 @@ This is exactly how Unix file permissions work (`0755` is three groups of read/w
 #### Rules That Avoid Nasty Surprises
 - **Do bit work on unsigned types.** Shifting a negative signed number, or shifting a 1 into the sign bit (`1 << 31` on a 32-bit `int`), is undefined or implementation-defined. Write `1u << 31`.
 - **Never shift by the type's width or more.** `x << 32` on a 32-bit value is undefined behavior; it does *not* reliably give 0.
+- **Watch integer promotion with `~`.** Even on a `uint8_t`, `~a` promotes `a` to `int` first and flips all 32 bits (`~0b00001111` is `0xFFFFFFF0`, so `~a == 0b11110000` is false). Cast or mask back to the width you want: `(uint8_t)~a`.
 - **Parenthesize.** `x & 1 == 0` means `x & (1 == 0)`.
 
 #### Bit Fields
