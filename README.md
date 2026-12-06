@@ -20,6 +20,14 @@ A friendly, practical, zero-gatekeeping guide to C for students and new engineer
 8. **Appendix B:** A–Z Glossary.
 9. **Appendix C:** Where to Learn More (books, references, communities, practice).
 
+## Read It Online
+
+The latest edition of this guide, and the rest of the series, is free at **[proenough.com/guides](https://proenough.com/guides/)**.
+
+## Suggest a Change
+
+Corrections and improvements are welcome. [Open an issue](../../issues/new/choose) to flag a mistake, or send a pull request that edits `pro-enough-c-guide.md` (the HTML and PDF are rebuilt after merging). See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the details.
+
 ## Build
 
 ```bash
