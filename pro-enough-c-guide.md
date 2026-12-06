@@ -2159,9 +2159,23 @@ The C standard library is portable but limited. **POSIX** (the Portable Operatin
 #### File Descriptors: `open`, `read`, `write`, `close`
 Under every `FILE *` is a **file descriptor**, a small integer the kernel hands you. `0`, `1` and `2` are stdin, stdout and stderr.
 ```c
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <unistd.h>
+
+static int write_all(int fd, const char *buf, size_t len) {
+    while (len > 0) {
+        ssize_t w = write(fd, buf, len);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        buf += w;
+        len -= (size_t)w;
+    }
+    return 0;
+}
 
 int main(int argc, char *argv[]) {
     if (argc != 2) { fprintf(stderr, "usage: %s FILE\n", argv[0]); return 2; }
@@ -2170,15 +2184,16 @@ int main(int argc, char *argv[]) {
 
     char buf[4096];
     ssize_t n;
+    int rc = 0;
     while ((n = read(fd, buf, sizeof buf)) > 0) {
-        if (write(STDOUT_FILENO, buf, (size_t)n) != n) { perror("write"); return 1; }
+        if (write_all(STDOUT_FILENO, buf, (size_t)n) < 0) { perror("write"); rc = 1; break; }
     }
-    if (n < 0) perror("read");
+    if (n < 0) { perror("read"); rc = 1; }
     close(fd);
-    return 0;
+    return rc;
 }
 ```
-That's a working `cat`. These are **system calls**: each one asks the kernel to do something. `read` may return fewer bytes than you asked for (that's normal, not an error), `0` at end of file, and `-1` with `errno` set on error. To create a file: `open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644)`, with the bit flags from Section 14 and the permission bits from Unix.
+That's a working `cat`. These are **system calls**: each one asks the kernel to do something. Both `read` and `write` may transfer fewer bytes than you asked for (especially on pipes and sockets—that's normal, not an error, which is why `write_all` loops until every byte is sent). `read` returns `0` at end of file, and `-1` with `errno` set on error. To create a file: `open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644)`, with the bit flags from Section 14 and the permission bits from Unix.
 
 #### Processes: `fork` and `exec`
 Unix starts programs in two steps. **`fork()`** clones the current process; both copies continue from the same line, and the return value tells you which one you are. **`exec`** replaces the current program with a new one. The parent then **`waitpid`**s for the child to finish. Add a **pipe** (a one-way channel with a read end and a write end) and you can capture the child's output:
