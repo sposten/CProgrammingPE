@@ -1769,19 +1769,32 @@ int store_load(kv *t, const char *path) {
 }
 
 static void write_pair(const char *key, const char *value, void *ctx) {
-    fprintf((FILE *)ctx, "%s\t%s\n", key, value);
+    FILE *f = ctx;
+    if (!ferror(f)) fprintf(f, "%s\t%s\n", key, value);
 }
 
 int store_save(const kv *t, const char *path) {
     char tmp[1024];
     int n = snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    if (n < 0 || (size_t)n >= sizeof tmp) return -1;   /* path too long */
+    if (n < 0 || (size_t)n >= sizeof tmp) { errno = ENAMETOOLONG; return -1; }
 
     FILE *f = fopen(tmp, "w");
     if (!f) return -1;
     kv_foreach(t, write_pair, f);
-    if (fclose(f) != 0) { remove(tmp); return -1; }
-    return rename(tmp, path);                  /* atomic swap on POSIX */
+    int write_err = ferror(f);                 /* catch mid-write errors too */
+    if (fclose(f) != 0 || write_err) {
+        int saved = errno;
+        remove(tmp);
+        errno = saved ? saved : EIO;
+        return -1;
+    }
+    if (rename(tmp, path) != 0) {              /* atomic swap on POSIX */
+        int saved = errno;
+        remove(tmp);
+        errno = saved;
+        return -1;
+    }
+    return 0;
 }
 ```
 Highlights:
@@ -1789,7 +1802,7 @@ Highlights:
 - **A missing file isn't an error.** `fopen` fails with `errno == ENOENT` the first time you run the tool, and that just means "empty store."
 - **`strcspn(line, "\r\n")`** finds the newline (or the end) and chops it, handling Windows line endings too.
 - **`snprintf` builds the temp path** and checks for truncation, rather than trusting `strcpy` + `strcat` with a user-supplied path.
-- **Crash-safe save:** write everything to `db.tsv.tmp`, `fclose` it (checking for errors, which is when a full disk shows up), then `rename` over the real file. A crash mid-save leaves the old file intact.
+- **Crash-safe save:** write everything to `db.tsv.tmp`, check **both** `ferror(f)` (for errors during earlier buffer flushes) and `fclose(f)` (for the final flush), then `rename` over the real file—cleaning up the temp file if anything fails. A process crash mid-save leaves the old file intact. *(To survive a sudden power cut too, production stores also call `fflush` and POSIX `fsync(fileno(f))` before closing and renaming.)*
 - **`write_pair` is a callback.** `store_save` passes the `FILE *` through `kv_foreach`'s `ctx` pointer.
 
 *(A deliberate limitation: lines longer than 4,095 bytes get split. A production version would use POSIX `getline`. Good exercise!)*
