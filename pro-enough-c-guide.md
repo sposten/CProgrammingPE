@@ -2403,13 +2403,18 @@ void *alloc_records(size_t count, size_t rec_size) {
 #### Hardening Flags
 These make bugs harder to exploit. They don't fix bugs:
 ```bash
-cc -O2 -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fPIE -pie \
+# Linux (add -pie only at link time; -U avoids redefinition warnings on distros that predefine it)
+cc -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fPIE -pie \
+   -Wformat=2 -Werror=format-security ...
+
+# macOS (PIE is already on by default, and clang warns on -pie; Apple SDK supports up to level 2)
+cc -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
    -Wformat=2 -Werror=format-security ...
 ```
 
-- **`_FORTIFY_SOURCE`** swaps in checked versions of `memcpy`, `strcpy` and friends when sizes are known at compile time (needs `-O1` or higher; level 3 is newer and catches more).
+- **`_FORTIFY_SOURCE`** swaps in checked versions of `memcpy`, `strcpy` and friends when buffer sizes can be determined (needs `-O1` or higher; `-U_FORTIFY_SOURCE` first avoids redefinition warnings on Linux distros that already set it by default, and level 3 requires glibc 2.34+).
 - **`-fstack-protector-strong`** puts a "canary" value before the return address and aborts if it gets overwritten.
-- **PIE** (position-independent executables) lets ASLR randomize where your code lives.
+- **PIE** (position-independent executables) lets ASLR randomize where your code lives (`-fPIE` when compiling, `-pie` when linking on Linux; on by default on macOS).
 - The OpenSSF publishes a maintained "Compiler Options Hardening Guide for C and C++" worth bookmarking.
 
 #### CERT C
