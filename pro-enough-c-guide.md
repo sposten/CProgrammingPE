@@ -1173,7 +1173,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)   # for clangd and clang-tidy
 
 add_library(kvcore src/kv.c src/store.c)
 target_include_directories(kvcore PUBLIC src)
-target_compile_options(kvcore PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(kvcore PRIVATE
+    $<$<C_COMPILER_ID:MSVC>:/W4>
+    $<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wall -Wextra -Wpedantic>
+)
 
 add_executable(kvs src/main.c)
 target_link_libraries(kvs PRIVATE kvcore)
