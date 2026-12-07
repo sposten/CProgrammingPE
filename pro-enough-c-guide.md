@@ -2595,7 +2595,7 @@ Everything from Part 2 comes together here: fixed-width types (Section 5), bit m
 The alternative: **allocate everything statically** at compile time (global or `static` arrays sized for the worst case), or use fixed-size **memory pools** where every block is the same size. The linker then tells you at build time whether everything fits.
 
 #### Other Embedded Realities
-- **Interrupts:** hardware events call an **ISR** (interrupt service routine). Like signal handlers (Section 31), keep them tiny, and share data with the main loop through `volatile` variables, disabling interrupts briefly around multi-byte updates.
+- **Interrupts:** hardware events call an **ISR** (interrupt service routine). Like signal handlers (Section 31), keep them tiny, and share data with the main loop through `volatile` variables. Disable interrupts briefly (or use `<stdatomic.h>` / hardware atomic registers) around **both** multi-byte updates and any read-modify-write (`count++`, `flags |= BIT`, `ODR ^= mask`), since even a single-word read-modify-write takes multiple instructions and can race with an ISR.
 - **Cross-compiling:** you build on your laptop for a different CPU, with a toolchain like `arm-none-eabi-gcc`, and flash the result onto the board.
 - **No OS (bare metal)** or a small **RTOS** (real-time operating system) such as FreeRTOS or Zephyr.
 > **Try It Yourself (5 mins):** No board? Practice the register idiom on a plain variable: make `static volatile uint32_t fake_reg;`, write `set_pin(int n)`, `clear_pin(int n)` and `read_pin(int n)` with masks and shifts, and test them with `printf("0x%08x\n", fake_reg)`.
