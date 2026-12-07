@@ -2251,6 +2251,7 @@ That's what your shell does for `ls -1 / | wc -l`. Close the pipe ends you don't
 #### Signals
 A **signal** is an asynchronous notification: `SIGINT` when you press Ctrl+C, `SIGTERM` when asked to stop, `SIGSEGV` on a bad memory access. You can catch most of them, but a signal handler may run *between any two instructions*, so it should only set a flag:
 ```c
+#define _POSIX_C_SOURCE 200809L   /* expose POSIX APIs when compiling with -std=c17 on Linux */
 #include <signal.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -2262,7 +2263,8 @@ static void on_sigint(int sig) { (void)sig; stop = 1; }
 int main(void) {
     struct sigaction sa = {0};
     sa.sa_handler = on_sigint;
-    sigaction(SIGINT, &sa, NULL);
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGINT, &sa, NULL) < 0) { perror("sigaction"); return 1; }
 
     int ticks = 0;
     while (!stop) { sleep(1); printf("tick %d\n", ++ticks); }
@@ -2270,7 +2272,7 @@ int main(void) {
     return 0;
 }
 ```
-`volatile sig_atomic_t` is the one type the standard guarantees is safe to write from a handler (Section 15). Calling `printf` or `malloc` *inside* a handler is unsafe; only **async-signal-safe** functions (like `write`) are allowed. Prefer `sigaction` over the older `signal()`, whose behavior varies between systems.
+`volatile sig_atomic_t` is the one type the standard guarantees is safe to write from a handler (Section 15). Calling `printf` or `malloc` *inside* a handler is unsafe; only **async-signal-safe** functions (like `write`) are allowed. Prefer `sigaction` over the older `signal()`, whose behavior varies between systems. And notice `#define _POSIX_C_SOURCE 200809L` at the very top: on Linux (glibc), strict `-std=c17` hides POSIX extensions inside standard C headers (`sigaction` in `<signal.h>`, `getline` in `<stdio.h>`, `clock_gettime` in `<time.h>`) unless you opt in with a feature test macro before the first `#include`.
 
 > **Try It Yourself (4 mins):** Build the `cat` clone and run it on itself (`./mycat mycat.c`). Change `"ls", "-1", "/"` in the fork example to run `"date"`. Build the signal program, run it, and press Ctrl+C after a few ticks. Then try `kill -TERM <pid>` from another terminal: it dies immediately because we didn't catch `SIGTERM`.
 
