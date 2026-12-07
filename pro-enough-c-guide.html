@@ -357,6 +357,18 @@
     .callout.try { background: #fffbeb; border-color: #d97706; }
     .quote { margin: 1rem 0; padding: 0.4rem 1rem; border-left: 4px solid var(--border); color: var(--muted); }
 
+    /* Math (MathJax SVG) and figures */
+    .math-display { overflow-x: auto; margin: 1rem 0; text-align: center; }
+    .math-display mjx-container[display="true"] { margin: 0.4em 0 !important; }
+    mjx-container svg { overflow: visible; }
+    figure { margin: 1.2rem 0; text-align: center; }
+    img { max-width: 100%; height: auto; }
+    figcaption, .figcap { color: var(--muted); font-size: 0.88rem; margin-top: 0.4rem; }
+    @media print {
+      .math-display { overflow: visible; page-break-inside: avoid; }
+      img { max-height: 7.5in; page-break-inside: avoid; }
+    }
+
 </style>
 </head>
 <body>
@@ -432,31 +444,7 @@
 <li><a href="#safe-replacements">Safe Replacements</a></li>
 </ul>
 </li>
-<li><a href="#appendix-b-the-pro-enough-glossary">Appendix B: The "Pro Enough" Glossary</a><ul>
-<li><a href="#a">A</a></li>
-<li><a href="#b">B</a></li>
-<li><a href="#c">C</a></li>
-<li><a href="#d">D</a></li>
-<li><a href="#e">E</a></li>
-<li><a href="#f">F</a></li>
-<li><a href="#g">G</a></li>
-<li><a href="#h">H</a></li>
-<li><a href="#i">I</a></li>
-<li><a href="#k">K</a></li>
-<li><a href="#l">L</a></li>
-<li><a href="#m">M</a></li>
-<li><a href="#n">N</a></li>
-<li><a href="#o">O</a></li>
-<li><a href="#p">P</a></li>
-<li><a href="#q">Q</a></li>
-<li><a href="#r">R</a></li>
-<li><a href="#s">S</a></li>
-<li><a href="#t">T</a></li>
-<li><a href="#u">U</a></li>
-<li><a href="#v">V</a></li>
-<li><a href="#w">W</a></li>
-<li><a href="#x">X</a></li>
-</ul>
+<li><a href="#appendix-b-the-pro-enough-glossary">Appendix B: The "Pro Enough" Glossary</a>
 </li>
 <li><a href="#appendix-c-where-to-learn-more">Appendix C: Where to Learn More</a><ul>
 <li><a href="#books">Books</a></li>
@@ -1461,7 +1449,7 @@ typedef struct {
 <tr>
 <td style="text-align: left;"><code>~a</code></td>
 <td style="text-align: left;">NOT (flip all)</td>
-<td style="text-align: left;"><code>~0b00001111</code></td>
+<td style="text-align: left;"><code>(uint8_t)~0b00001111</code></td>
 <td style="text-align: left;"><code>0b11110000</code></td>
 </tr>
 <tr>
@@ -1503,6 +1491,7 @@ int main(void) {
 <ul>
 <li><strong>Do bit work on unsigned types.</strong> Shifting a negative signed number, or shifting a 1 into the sign bit (<code>1 &lt;&lt; 31</code> on a 32-bit <code>int</code>), is undefined or implementation-defined. Write <code>1u &lt;&lt; 31</code>.</li>
 <li><strong>Never shift by the type's width or more.</strong> <code>x &lt;&lt; 32</code> on a 32-bit value is undefined behavior; it does <em>not</em> reliably give 0.</li>
+<li><strong>Watch integer promotion with <code>~</code>.</strong> Even on a <code>uint8_t</code>, <code>~a</code> promotes <code>a</code> to <code>int</code> first and flips all 32 bits (<code>~0b00001111</code> is <code>0xFFFFFFF0</code>, so <code>~a == 0b11110000</code> is false). Cast or mask back to the width you want: <code>(uint8_t)~a</code>.</li>
 <li><strong>Parenthesize.</strong> <code>x &amp; 1 == 0</code> means <code>x &amp; (1 == 0)</code>.</li>
 </ul>
 <h4 id="bit-fields">Bit Fields</h4>
@@ -1763,7 +1752,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)   # for clangd and clang-tidy
 
 add_library(kvcore src/kv.c src/store.c)
 target_include_directories(kvcore PUBLIC src)
-target_compile_options(kvcore PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(kvcore PRIVATE
+    $&lt;$&lt;C_COMPILER_ID:MSVC&gt;:/W4&gt;
+    $&lt;$&lt;NOT:$&lt;C_COMPILER_ID:MSVC&gt;&gt;:-Wall -Wextra -Wpedantic&gt;
+)
 
 add_executable(kvs src/main.c)
 target_link_libraries(kvs PRIVATE kvcore)
@@ -2395,19 +2387,32 @@ int store_load(kv *t, const char *path) {
 }
 
 static void write_pair(const char *key, const char *value, void *ctx) {
-    fprintf((FILE *)ctx, "%s\t%s\n", key, value);
+    FILE *f = ctx;
+    if (!ferror(f)) fprintf(f, "%s\t%s\n", key, value);
 }
 
 int store_save(const kv *t, const char *path) {
     char tmp[1024];
     int n = snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    if (n &lt; 0 || (size_t)n &gt;= sizeof tmp) return -1;   /* path too long */
+    if (n &lt; 0 || (size_t)n &gt;= sizeof tmp) { errno = ENAMETOOLONG; return -1; }
 
     FILE *f = fopen(tmp, "w");
     if (!f) return -1;
     kv_foreach(t, write_pair, f);
-    if (fclose(f) != 0) { remove(tmp); return -1; }
-    return rename(tmp, path);                  /* atomic swap on POSIX */
+    int write_err = ferror(f);                 /* catch mid-write errors too */
+    if (fclose(f) != 0 || write_err) {
+        int saved = errno;
+        remove(tmp);
+        errno = saved ? saved : EIO;
+        return -1;
+    }
+    if (rename(tmp, path) != 0) {              /* atomic swap on POSIX */
+        int saved = errno;
+        remove(tmp);
+        errno = saved;
+        return -1;
+    }
+    return 0;
 }
 </code></pre>
 <p>Highlights:</p>
@@ -2415,7 +2420,7 @@ int store_save(const kv *t, const char *path) {
 <li><strong>A missing file isn't an error.</strong> <code>fopen</code> fails with <code>errno == ENOENT</code> the first time you run the tool, and that just means "empty store."</li>
 <li><strong><code>strcspn(line, "\r\n")</code></strong> finds the newline (or the end) and chops it, handling Windows line endings too.</li>
 <li><strong><code>snprintf</code> builds the temp path</strong> and checks for truncation, rather than trusting <code>strcpy</code> + <code>strcat</code> with a user-supplied path.</li>
-<li><strong>Crash-safe save:</strong> write everything to <code>db.tsv.tmp</code>, <code>fclose</code> it (checking for errors, which is when a full disk shows up), then <code>rename</code> over the real file. A crash mid-save leaves the old file intact.</li>
+<li><strong>Crash-safe save:</strong> write everything to <code>db.tsv.tmp</code>, check <strong>both</strong> <code>ferror(f)</code> (for errors during earlier buffer flushes) and <code>fclose(f)</code> (for the final flush), then <code>rename</code> over the real file—cleaning up the temp file if anything fails. A process crash mid-save leaves the old file intact. <em>(To survive a sudden power cut too, production stores also call <code>fflush</code> and POSIX <code>fsync(fileno(f))</code> before closing and renaming.)</em></li>
 <li><strong><code>write_pair</code> is a callback.</strong> <code>store_save</code> passes the <code>FILE *</code> through <code>kv_foreach</code>'s <code>ctx</code> pointer.</li>
 </ul>
 <p><em>(A deliberate limitation: lines longer than 4,095 bytes get split. A production version would use POSIX <code>getline</code>. Good exercise!)</em></p>
@@ -2453,8 +2458,8 @@ int main(int argc, char *argv[]) {
         const char *v = kv_get(t, argv[3]);
         if (v) puts(v); else rc = 1;
     } else if (strcmp(cmd, "set") == 0 &amp;&amp; argc == 5) {
-        if (strchr(argv[3], '\t') || strchr(argv[4], '\n')) {
-            fprintf(stderr, "keys can't contain tabs; values can't contain newlines\n");
+        if (strpbrk(argv[3], "\t\r\n") || strpbrk(argv[4], "\r\n")) {
+            fprintf(stderr, "keys can't contain tabs or line breaks; values can't contain line breaks\n");
             rc = 2;
         } else if (kv_set(t, argv[3], argv[4]) != 0 || store_save(t, path) != 0) {
             perror("save"); rc = 1;
@@ -2471,7 +2476,7 @@ int main(int argc, char *argv[]) {
     return rc;
 }
 </code></pre>
-<p><code>argv[0]</code> is the program's name, <code>argv[1]</code> the file, <code>argv[2]</code> the command. Exit codes follow Unix tradition: <code>0</code> success, <code>1</code> "not found or failed," <code>2</code> "you used it wrong," so scripts can test them (<code>if ./kvs db.tsv get lang; then ...</code>). Every path, success or failure, reaches <code>kv_free(t)</code>. Values are checked for tabs and newlines because those characters would corrupt the file format: <strong>validate input at the boundary</strong>.</p>
+<p><code>argv[0]</code> is the program's name, <code>argv[1]</code> the file, <code>argv[2]</code> the command. Exit codes follow Unix tradition: <code>0</code> success, <code>1</code> "not found or failed," <code>2</code> "you used it wrong," so scripts can test them (<code>if ./kvs db.tsv get lang; then ...</code>). Every path, success or failure, reaches <code>kv_free(t)</code>. Keys are rejected if they contain tabs or line breaks (<code>\r</code>/<code>\n</code>), and values if they contain line breaks—otherwise a newline in a key could inject a fake record, and a <code>\r</code> would truncate the line on reload: <strong>validate input at the boundary</strong>.</p>
 <hr>
 <h3 id="27-the-makefile">27. The Makefile</h3>
 <p><strong>Uses:</strong> <code>make</code> (Section 18), warnings (Section 4), the preprocessor's <code>-I</code> and <code>-M</code> flags (Section 16).</p>
@@ -2802,9 +2807,23 @@ int main(void) {
 <p>The C standard library is portable but limited. <strong>POSIX</strong> (the Portable Operating System Interface) is the standard API of Unix-like systems: Linux, macOS, the BSDs. It's how programs open files at a low level, start other programs, talk through pipes and handle signals. Your shell, <code>make</code>, web servers and databases are built from these calls. <em>(On Windows, use WSL to follow along. The Pro Enough Guide to Linux covers the shell side of processes and signals.)</em></p>
 <h4 id="file-descriptors-open-read-write-close">File Descriptors: <code>open</code>, <code>read</code>, <code>write</code>, <code>close</code></h4>
 <p>Under every <code>FILE *</code> is a <strong>file descriptor</strong>, a small integer the kernel hands you. <code>0</code>, <code>1</code> and <code>2</code> are stdin, stdout and stderr.</p>
-<pre><code class="language-c">#include &lt;fcntl.h&gt;
+<pre><code class="language-c">#include &lt;errno.h&gt;
+#include &lt;fcntl.h&gt;
 #include &lt;stdio.h&gt;
 #include &lt;unistd.h&gt;
+
+static int write_all(int fd, const char *buf, size_t len) {
+    while (len &gt; 0) {
+        ssize_t w = write(fd, buf, len);
+        if (w &lt; 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        buf += w;
+        len -= (size_t)w;
+    }
+    return 0;
+}
 
 int main(int argc, char *argv[]) {
     if (argc != 2) { fprintf(stderr, "usage: %s FILE\n", argv[0]); return 2; }
@@ -2813,15 +2832,16 @@ int main(int argc, char *argv[]) {
 
     char buf[4096];
     ssize_t n;
+    int rc = 0;
     while ((n = read(fd, buf, sizeof buf)) &gt; 0) {
-        if (write(STDOUT_FILENO, buf, (size_t)n) != n) { perror("write"); return 1; }
+        if (write_all(STDOUT_FILENO, buf, (size_t)n) &lt; 0) { perror("write"); rc = 1; break; }
     }
-    if (n &lt; 0) perror("read");
+    if (n &lt; 0) { perror("read"); rc = 1; }
     close(fd);
-    return 0;
+    return rc;
 }
 </code></pre>
-<p>That's a working <code>cat</code>. These are <strong>system calls</strong>: each one asks the kernel to do something. <code>read</code> may return fewer bytes than you asked for (that's normal, not an error), <code>0</code> at end of file, and <code>-1</code> with <code>errno</code> set on error. To create a file: <code>open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644)</code>, with the bit flags from Section 14 and the permission bits from Unix.</p>
+<p>That's a working <code>cat</code>. These are <strong>system calls</strong>: each one asks the kernel to do something. Both <code>read</code> and <code>write</code> may transfer fewer bytes than you asked for (especially on pipes and sockets—that's normal, not an error, which is why <code>write_all</code> loops until every byte is sent). <code>read</code> returns <code>0</code> at end of file, and <code>-1</code> with <code>errno</code> set on error. To create a file: <code>open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644)</code>, with the bit flags from Section 14 and the permission bits from Unix.</p>
 <h4 id="processes-fork-and-exec">Processes: <code>fork</code> and <code>exec</code></h4>
 <p>Unix starts programs in two steps. <strong><code>fork()</code></strong> clones the current process; both copies continue from the same line, and the return value tells you which one you are. <strong><code>exec</code></strong> replaces the current program with a new one. The parent then <strong><code>waitpid</code></strong>s for the child to finish. Add a <strong>pipe</strong> (a one-way channel with a read end and a write end) and you can capture the child's output:</p>
 <div class="diagram-box"><div class="mermaid-svg"><svg id="mmd8" width="100%" xmlns="http://www.w3.org/2000/svg" style="max-width: 731px;" viewBox="-50 -10 731 539" role="graphics-document document" aria-roledescription="sequence"><g><rect x="481" y="453" fill="#eaeaea" stroke="#666" width="150" height="65" name="C" rx="3" ry="3" class="actor actor-bottom"></rect><text x="556" y="485.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400; font-family: Helvetica, Arial, sans-serif;"><tspan x="556" dy="0">Child</tspan></text></g><g><rect x="200" y="453" fill="#eaeaea" stroke="#666" width="150" height="65" name="K" rx="3" ry="3" class="actor actor-bottom"></rect><text x="275" y="485.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400; font-family: Helvetica, Arial, sans-serif;"><tspan x="275" dy="0">Kernel</tspan></text></g><g><rect x="0" y="453" fill="#eaeaea" stroke="#666" width="150" height="65" name="P" rx="3" ry="3" class="actor actor-bottom"></rect><text x="75" y="485.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400; font-family: Helvetica, Arial, sans-serif;"><tspan x="75" dy="0">Parent</tspan></text></g><g><line id="actor2" x1="556" y1="65" x2="556" y2="453" class="actor-line 200" stroke-width="0.5px" stroke="#999" name="C" data-et="life-line" data-id="C"></line><g id="root-2" data-et="participant" data-type="participant" data-id="C"><rect x="481" y="0" fill="#eaeaea" stroke="#666" width="150" height="65" name="C" rx="3" ry="3" class="actor actor-top"></rect><text x="556" y="32.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400; font-family: Helvetica, Arial, sans-serif;"><tspan x="556" dy="0">Child</tspan></text></g></g><g><line id="actor1" x1="275" y1="65" x2="275" y2="453" class="actor-line 200" stroke-width="0.5px" stroke="#999" name="K" data-et="life-line" data-id="K"></line><g id="root-1" data-et="participant" data-type="participant" data-id="K"><rect x="200" y="0" fill="#eaeaea" stroke="#666" width="150" height="65" name="K" rx="3" ry="3" class="actor actor-top"></rect><text x="275" y="32.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400; font-family: Helvetica, Arial, sans-serif;"><tspan x="275" dy="0">Kernel</tspan></text></g></g><g><line id="actor0" x1="75" y1="65" x2="75" y2="453" class="actor-line 200" stroke-width="0.5px" stroke="#999" name="P" data-et="life-line" data-id="P"></line><g id="root-0" data-et="participant" data-type="participant" data-id="P"><rect x="0" y="0" fill="#eaeaea" stroke="#666" width="150" height="65" name="P" rx="3" ry="3" class="actor actor-top"></rect><text x="75" y="32.5" dominant-baseline="central" alignment-baseline="central" class="actor actor-box" style="text-anchor: middle; font-size: 16px; font-weight: 400; font-family: Helvetica, Arial, sans-serif;"><tspan x="75" dy="0">Parent</tspan></text></g></g><style>#mmd8{font-family:Helvetica,Arial,sans-serif;font-size:16px;fill:#000000;}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#mmd8 .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#mmd8 .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#mmd8 .error-icon{fill:#552222;}#mmd8 .error-text{fill:#552222;stroke:#552222;}#mmd8 .edge-thickness-normal{stroke-width:1px;}#mmd8 .edge-thickness-thick{stroke-width:3.5px;}#mmd8 .edge-pattern-solid{stroke-dasharray:0;}#mmd8 .edge-thickness-invisible{stroke-width:0;fill:none;}#mmd8 .edge-pattern-dashed{stroke-dasharray:3;}#mmd8 .edge-pattern-dotted{stroke-dasharray:2;}#mmd8 .marker{fill:#666;stroke:#666;}#mmd8 .marker.cross{stroke:#666;}#mmd8 svg{font-family:Helvetica,Arial,sans-serif;font-size:16px;}#mmd8 p{margin:0;}#mmd8 .actor{stroke:hsl(0, 0%, 83%);fill:#eee;stroke-width:1;}#mmd8 rect.actor.outer-path[data-look="neo"]{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mmd8 rect.note[data-look="neo"]{stroke:#999;fill:#666;filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mmd8 text.actor&gt;tspan{fill:#333;stroke:none;}#mmd8 .actor-line{stroke:hsl(0, 0%, 83%);}#mmd8 .innerArc{stroke-width:1.5;stroke-dasharray:none;}#mmd8 .messageLine0{stroke-width:1.5;stroke-dasharray:none;stroke:#333;}#mmd8 .messageLine1{stroke-width:1.5;stroke-dasharray:2,2;stroke:#333;}#mmd8 [id$="-arrowhead"] path{fill:#333;stroke:#333;}#mmd8 .sequenceNumber{fill:white;}#mmd8 [id$="-sequencenumber"]{fill:#333;}#mmd8 [id$="-crosshead"] path{fill:#333;stroke:#333;}#mmd8 .messageText{fill:#333;stroke:none;}#mmd8 .labelBox{stroke:hsl(0, 0%, 83%);fill:#eee;filter:none;}#mmd8 .labelText,#mmd8 .labelText&gt;tspan{fill:#333;stroke:none;}#mmd8 .loopText,#mmd8 .loopText&gt;tspan{fill:#333;stroke:none;}#mmd8 .sectionTitle,#mmd8 .sectionTitle&gt;tspan{fill:#333;stroke:none;}#mmd8 .loopLine{stroke-width:2px;stroke-dasharray:2,2;stroke:hsl(0, 0%, 83%);fill:hsl(0, 0%, 83%);}#mmd8 .note{stroke:#999;fill:#666;}#mmd8 .noteText,#mmd8 .noteText&gt;tspan{fill:#fff;stroke:none;font-weight:normal;}#mmd8 .activation0{fill:#f4f4f4;stroke:#666;}#mmd8 .activation1{fill:#f4f4f4;stroke:#666;}#mmd8 .activation2{fill:#f4f4f4;stroke:#666;}#mmd8 .actorPopupMenu{position:absolute;}#mmd8 .actorPopupMenuPanel{position:absolute;fill:#eee;box-shadow:0px 8px 16px 0px rgba(0,0,0,0.2);filter:drop-shadow(3px 5px 2px rgb(0 0 0 / 0.4));}#mmd8 .actor-man circle,#mmd8 line{fill:#eee;stroke-width:2px;}#mmd8 g rect.rect{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));stroke:#999;}#mmd8 .node .neo-node{stroke:#999;}#mmd8 [data-look="neo"].node rect,#mmd8 [data-look="neo"].cluster rect,#mmd8 [data-look="neo"].node polygon{stroke:url(#mmd8-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mmd8 [data-look="neo"].swimlane.cluster rect{filter:none;}#mmd8 [data-look="neo"].node path{stroke:url(#mmd8-gradient);stroke-width:1px;}#mmd8 [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mmd8 [data-look="neo"].node .neo-line path{stroke:#999;filter:none;}#mmd8 [data-look="neo"].node circle{stroke:url(#mmd8-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mmd8 [data-look="neo"].node circle .state-start{fill:#000000;}#mmd8 [data-look="neo"].icon-shape .icon{fill:url(#mmd8-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mmd8 [data-look="neo"].icon-shape .icon-neo path{stroke:url(#mmd8-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#mmd8 :root{--mermaid-font-family:Helvetica,Arial,sans-serif;}</style><g></g><defs><symbol id="mmd8-computer" width="24" height="24"><path transform="scale(.5)" d="M2 2v13h20v-13h-20zm18 11h-16v-9h16v9zm-10.228 6l.466-1h3.524l.467 1h-4.457zm14.228 3h-24l2-6h2.104l-1.33 4h18.45l-1.297-4h2.073l2 6zm-5-10h-14v-7h14v7z"></path></symbol></defs><defs><symbol id="mmd8-database" fill-rule="evenodd" clip-rule="evenodd"><path transform="scale(.5)" d="M12.258.001l.256.004.255.005.253.008.251.01.249.012.247.015.246.016.242.019.241.02.239.023.236.024.233.027.231.028.229.031.225.032.223.034.22.036.217.038.214.04.211.041.208.043.205.045.201.046.198.048.194.05.191.051.187.053.183.054.18.056.175.057.172.059.168.06.163.061.16.063.155.064.15.066.074.033.073.033.071.034.07.034.069.035.068.035.067.035.066.035.064.036.064.036.062.036.06.036.06.037.058.037.058.037.055.038.055.038.053.038.052.038.051.039.05.039.048.039.047.039.045.04.044.04.043.04.041.04.04.041.039.041.037.041.036.041.034.041.033.042.032.042.03.042.029.042.027.042.026.043.024.043.023.043.021.043.02.043.018.044.017.043.015.044.013.044.012.044.011.045.009.044.007.045.006.045.004.045.002.045.001.045v17l-.001.045-.002.045-.004.045-.006.045-.007.045-.009.044-.011.045-.012.044-.013.044-.015.044-.017.043-.018.044-.02.043-.021.043-.023.043-.024.043-.026.043-.027.042-.029.042-.03.042-.032.042-.033.042-.034.041-.036.041-.037.041-.039.041-.04.041-.041.04-.043.04-.044.04-.045.04-.047.039-.048.039-.05.039-.051.039-.052.038-.053.038-.055.038-.055.038-.058.037-.058.037-.06.037-.06.036-.062.036-.064.036-.064.036-.066.035-.067.035-.068.035-.069.035-.07.034-.071.034-.073.033-.074.033-.15.066-.155.064-.16.063-.163.061-.168.06-.172.059-.175.057-.18.056-.183.054-.187.053-.191.051-.194.05-.198.048-.201.046-.205.045-.208.043-.211.041-.214.04-.217.038-.22.036-.223.034-.225.032-.229.031-.231.028-.233.027-.236.024-.239.023-.241.02-.242.019-.246.016-.247.015-.249.012-.251.01-.253.008-.255.005-.256.004-.258.001-.258-.001-.256-.004-.255-.005-.253-.008-.251-.01-.249-.012-.247-.015-.245-.016-.243-.019-.241-.02-.238-.023-.236-.024-.234-.027-.231-.028-.228-.031-.226-.032-.223-.034-.22-.036-.217-.038-.214-.04-.211-.041-.208-.043-.204-.045-.201-.046-.198-.048-.195-.05-.19-.051-.187-.053-.184-.054-.179-.056-.176-.057-.172-.059-.167-.06-.164-.061-.159-.063-.155-.064-.151-.066-.074-.033-.072-.033-.072-.034-.07-.034-.069-.035-.068-.035-.067-.035-.066-.035-.064-.036-.063-.036-.062-.036-.061-.036-.06-.037-.058-.037-.057-.037-.056-.038-.055-.038-.053-.038-.052-.038-.051-.039-.049-.039-.049-.039-.046-.039-.046-.04-.044-.04-.043-.04-.041-.04-.04-.041-.039-.041-.037-.041-.036-.041-.034-.041-.033-.042-.032-.042-.03-.042-.029-.042-.027-.042-.026-.043-.024-.043-.023-.043-.021-.043-.02-.043-.018-.044-.017-.043-.015-.044-.013-.044-.012-.044-.011-.045-.009-.044-.007-.045-.006-.045-.004-.045-.002-.045-.001-.045v-17l.001-.045.002-.045.004-.045.006-.045.007-.045.009-.044.011-.045.012-.044.013-.044.015-.044.017-.043.018-.044.02-.043.021-.043.023-.043.024-.043.026-.043.027-.042.029-.042.03-.042.032-.042.033-.042.034-.041.036-.041.037-.041.039-.041.04-.041.041-.04.043-.04.044-.04.046-.04.046-.039.049-.039.049-.039.051-.039.052-.038.053-.038.055-.038.056-.038.057-.037.058-.037.06-.037.061-.036.062-.036.063-.036.064-.036.066-.035.067-.035.068-.035.069-.035.07-.034.072-.034.072-.033.074-.033.151-.066.155-.064.159-.063.164-.061.167-.06.172-.059.176-.057.179-.056.184-.054.187-.053.19-.051.195-.05.198-.048.201-.046.204-.045.208-.043.211-.041.214-.04.217-.038.22-.036.223-.034.226-.032.228-.031.231-.028.234-.027.236-.024.238-.023.241-.02.243-.019.245-.016.247-.015.249-.012.251-.01.253-.008.255-.005.256-.004.258-.001.258.001zm-9.258 20.499v.01l.001.021.003.021.004.022.005.021.006.022.007.022.009.023.01.022.011.023.012.023.013.023.015.023.016.024.017.023.018.024.019.024.021.024.022.025.023.024.024.025.052.049.056.05.061.051.066.051.07.051.075.051.079.052.084.052.088.052.092.052.097.052.102.051.105.052.11.052.114.051.119.051.123.051.127.05.131.05.135.05.139.048.144.049.147.047.152.047.155.047.16.045.163.045.167.043.171.043.176.041.178.041.183.039.187.039.19.037.194.035.197.035.202.033.204.031.209.03.212.029.216.027.219.025.222.024.226.021.23.02.233.018.236.016.24.015.243.012.246.01.249.008.253.005.256.004.259.001.26-.001.257-.004.254-.005.25-.008.247-.011.244-.012.241-.014.237-.016.233-.018.231-.021.226-.021.224-.024.22-.026.216-.027.212-.028.21-.031.205-.031.202-.034.198-.034.194-.036.191-.037.187-.039.183-.04.179-.04.175-.042.172-.043.168-.044.163-.045.16-.046.155-.046.152-.047.148-.048.143-.049.139-.049.136-.05.131-.05.126-.05.123-.051.118-.052.114-.051.11-.052.106-.052.101-.052.096-.052.092-.052.088-.053.083-.051.079-.052.074-.052.07-.051.065-.051.06-.051.056-.05.051-.05.023-.024.023-.025.021-.024.02-.024.019-.024.018-.024.017-.024.015-.023.014-.024.013-.023.012-.023.01-.023.01-.022.008-.022.006-.022.006-.022.004-.022.004-.021.001-.021.001-.021v-4.127l-.077.055-.08.053-.083.054-.085.053-.087.052-.09.052-.093.051-.095.05-.097.05-.1.049-.102.049-.105.048-.106.047-.109.047-.111.046-.114.045-.115.045-.118.044-.12.043-.122.042-.124.042-.126.041-.128.04-.13.04-.132.038-.134.038-.135.037-.138.037-.139.035-.142.035-.143.034-.144.033-.147.032-.148.031-.15.03-.151.03-.153.029-.154.027-.156.027-.158.026-.159.025-.161.024-.162.023-.163.022-.165.021-.166.02-.167.019-.169.018-.169.017-.171.016-.173.015-.173.014-.175.013-.175.012-.177.011-.178.01-.179.008-.179.008-.181.006-.182.005-.182.004-.184.003-.184.002h-.37l-.184-.002-.184-.003-.182-.004-.182-.005-.181-.006-.179-.008-.179-.008-.178-.01-.176-.011-.176-.012-.175-.013-.173-.014-.172-.015-.171-.016-.17-.017-.169-.018-.167-.019-.166-.02-.165-.021-.163-.022-.162-.023-.161-.024-.159-.025-.157-.026-.156-.027-.155-.027-.153-.029-.151-.03-.15-.03-.148-.031-.146-.032-.145-.033-.143-.034-.141-.035-.14-.035-.137-.037-.136-.037-.134-.038-.132-.038-.13-.04-.128-.04-.126-.041-.124-.042-.122-.042-.12-.044-.117-.043-.116-.045-.113-.045-.112-.046-.109-.047-.106-.047-.105-.048-.102-.049-.1-.049-.097-.05-.095-.05-.093-.052-.09-.051-.087-.052-.085-.053-.083-.054-.08-.054-.077-.054v4.127zm0-5.654v.011l.001.021.003.021.004.021.005.022.006.022.007.022.009.022.01.022.011.023.012.023.013.023.015.024.016.023.017.024.018.024.019.024.021.024.022.024.023.025.024.024.052.05.056.05.061.05.066.051.07.051.075.052.079.051.084.052.088.052.092.052.097.052.102.052.105.052.11.051.114.051.119.052.123.05.127.051.131.05.135.049.139.049.144.048.147.048.152.047.155.046.16.045.163.045.167.044.171.042.176.042.178.04.183.04.187.038.19.037.194.036.197.034.202.033.204.032.209.03.212.028.216.027.219.025.222.024.226.022.23.02.233.018.236.016.24.014.243.012.246.01.249.008.253.006.256.003.259.001.26-.001.257-.003.254-.006.25-.008.247-.01.244-.012.241-.015.237-.016.233-.018.231-.02.226-.022.224-.024.22-.025.216-.027.212-.029.21-.03.205-.032.202-.033.198-.035.194-.036.191-.037.187-.039.183-.039.179-.041.175-.042.172-.043.168-.044.163-.045.16-.045.155-.047.152-.047.148-.048.143-.048.139-.05.136-.049.131-.05.126-.051.123-.051.118-.051.114-.052.11-.052.106-.052.101-.052.096-.052.092-.052.088-.052.083-.052.079-.052.074-.051.07-.052.065-.051.06-.05.056-.051.051-.049.023-.025.023-.024.021-.025.02-.024.019-.024.018-.024.017-.024.015-.023.014-.023.013-.024.012-.022.01-.023.01-.023.008-.022.006-.022.006-.022.004-.021.004-.022.001-.021.001-.021v-4.139l-.077.054-.08.054-.083.054-.085.052-.087.053-.09.051-.093.051-.095.051-.097.05-.1.049-.102.049-.105.048-.106.047-.109.047-.111.046-.114.045-.115.044-.118.044-.12.044-.122.042-.124.042-.126.041-.128.04-.13.039-.132.039-.134.038-.135.037-.138.036-.139.036-.142.035-.143.033-.144.033-.147.033-.148.031-.15.03-.151.03-.153.028-.154.028-.156.027-.158.026-.159.025-.161.024-.162.023-.163.022-.165.021-.166.02-.167.019-.169.018-.169.017-.171.016-.173.015-.173.014-.175.013-.175.012-.177.011-.178.009-.179.009-.179.007-.181.007-.182.005-.182.004-.184.003-.184.002h-.37l-.184-.002-.184-.003-.182-.004-.182-.005-.181-.007-.179-.007-.179-.009-.178-.009-.176-.011-.176-.012-.175-.013-.173-.014-.172-.015-.171-.016-.17-.017-.169-.018-.167-.019-.166-.02-.165-.021-.163-.022-.162-.023-.161-.024-.159-.025-.157-.026-.156-.027-.155-.028-.153-.028-.151-.03-.15-.03-.148-.031-.146-.033-.145-.033-.143-.033-.141-.035-.14-.036-.137-.036-.136-.037-.134-.038-.132-.039-.13-.039-.128-.04-.126-.041-.124-.042-.122-.043-.12-.043-.117-.044-.116-.044-.113-.046-.112-.046-.109-.046-.106-.047-.105-.048-.102-.049-.1-.049-.097-.05-.095-.051-.093-.051-.09-.051-.087-.053-.085-.052-.083-.054-.08-.054-.077-.054v4.139zm0-5.666v.011l.001.02.003.022.004.021.005.022.006.021.007.022.009.023.01.022.011.023.012.023.013.023.015.023.016.024.017.024.018.023.019.024.021.025.022.024.023.024.024.025.052.05.056.05.061.05.066.051.07.051.075.052.079.051.084.052.088.052.092.052.097.052.102.052.105.051.11.052.114.051.119.051.123.051.127.05.131.05.135.05.139.049.144.048.147.048.152.047.155.046.16.045.163.045.167.043.171.043.176.042.178.04.183.04.187.038.19.037.194.036.197.034.202.033.204.032.209.03.212.028.216.027.219.025.222.024.226.021.23.02.233.018.236.017.24.014.243.012.246.01.249.008.253.006.256.003.259.001.26-.001.257-.003.254-.006.25-.008.247-.01.244-.013.241-.014.237-.016.233-.018.231-.02.226-.022.224-.024.22-.025.216-.027.212-.029.21-.03.205-.032.202-.033.198-.035.194-.036.191-.037.187-.039.183-.039.179-.041.175-.042.172-.043.168-.044.163-.045.16-.045.155-.047.152-.047.148-.048.143-.049.139-.049.136-.049.131-.051.126-.05.123-.051.118-.052.114-.051.11-.052.106-.052.101-.052.096-.052.092-.052.088-.052.083-.052.079-.052.074-.052.07-.051.065-.051.06-.051.056-.05.051-.049.023-.025.023-.025.021-.024.02-.024.019-.024.018-.024.017-.024.015-.023.014-.024.013-.023.012-.023.01-.022.01-.023.008-.022.006-.022.006-.022.004-.022.004-.021.001-.021.001-.021v-4.153l-.077.054-.08.054-.083.053-.085.053-.087.053-.09.051-.093.051-.095.051-.097.05-.1.049-.102.048-.105.048-.106.048-.109.046-.111.046-.114.046-.115.044-.118.044-.12.043-.122.043-.124.042-.126.041-.128.04-.13.039-.132.039-.134.038-.135.037-.138.036-.139.036-.142.034-.143.034-.144.033-.147.032-.148.032-.15.03-.151.03-.153.028-.154.028-.156.027-.158.026-.159.024-.161.024-.162.023-.163.023-.165.021-.166.02-.167.019-.169.018-.169.017-.171.016-.173.015-.173.014-.175.013-.175.012-.177.01-.178.01-.179.009-.179.007-.181.006-.182.006-.182.004-.184.003-.184.001-.185.001-.185-.001-.184-.001-.184-.003-.182-.004-.182-.006-.181-.006-.179-.007-.179-.009-.178-.01-.176-.01-.176-.012-.175-.013-.173-.014-.172-.015-.171-.016-.17-.017-.169-.018-.167-.019-.166-.02-.165-.021-.163-.023-.162-.023-.161-.024-.159-.024-.157-.026-.156-.027-.155-.028-.153-.028-.151-.03-.15-.03-.148-.032-.146-.032-.145-.033-.143-.034-.141-.034-.14-.036-.137-.036-.136-.037-.134-.038-.132-.039-.13-.039-.128-.041-.126-.041-.124-.041-.122-.043-.12-.043-.117-.044-.116-.044-.113-.046-.112-.046-.109-.046-.106-.048-.105-.048-.102-.048-.1-.05-.097-.049-.095-.051-.093-.051-.09-.052-.087-.052-.085-.053-.083-.053-.08-.054-.077-.054v4.153zm8.74-8.179l-.257.004-.254.005-.25.008-.247.011-.244.012-.241.014-.237.016-.233.018-.231.021-.226.022-.224.023-.22.026-.216.027-.212.028-.21.031-.205.032-.202.033-.198.034-.194.036-.191.038-.187.038-.183.04-.179.041-.175.042-.172.043-.168.043-.163.045-.16.046-.155.046-.152.048-.148.048-.143.048-.139.049-.136.05-.131.05-.126.051-.123.051-.118.051-.114.052-.11.052-.106.052-.101.052-.096.052-.092.052-.088.052-.083.052-.079.052-.074.051-.07.052-.065.051-.06.05-.056.05-.051.05-.023.025-.023.024-.021.024-.02.025-.019.024-.018.024-.017.023-.015.024-.014.023-.013.023-.012.023-.01.023-.01.022-.008.022-.006.023-.006.021-.004.022-.004.021-.001.021-.001.021.001.021.001.021.004.021.004.022.006.021.006.023.008.022.01.022.01.023.012.023.013.023.014.023.015.024.017.023.018.024.019.024.02.025.021.024.023.024.023.025.051.05.056.05.06.05.065.051.07.052.074.051.079.052.083.052.088.052.092.052.096.052.101.052.106.052.11.052.114.052.118.051.123.051.126.051.131.05.136.05.139.049.143.048.148.048.152.048.155.046.16.046.163.045.168.043.172.043.175.042.179.041.183.04.187.038.191.038.194.036.198.034.202.033.205.032.21.031.212.028.216.027.22.026.224.023.226.022.231.021.233.018.237.016.241.014.244.012.247.011.25.008.254.005.257.004.26.001.26-.001.257-.004.254-.005.25-.008.247-.011.244-.012.241-.014.237-.016.233-.018.231-.021.226-.022.224-.023.22-.026.216-.027.212-.028.21-.031.205-.032.202-.033.198-.034.194-.036.191-.038.187-.038.183-.04.179-.041.175-.042.172-.043.168-.043.163-.045.16-.046.155-.046.152-.048.148-.048.143-.048.139-.049.136-.05.131-.05.126-.051.123-.051.118-.051.114-.052.11-.052.106-.052.101-.052.096-.052.092-.052.088-.052.083-.052.079-.052.074-.051.07-.052.065-.051.06-.05.056-.05.051-.05.023-.025.023-.024.021-.024.02-.025.019-.024.018-.024.017-.023.015-.024.014-.023.013-.023.012-.023.01-.023.01-.022.008-.022.006-.023.006-.021.004-.022.004-.021.001-.021.001-.021-.001-.021-.001-.021-.004-.021-.004-.022-.006-.021-.006-.023-.008-.022-.01-.022-.01-.023-.012-.023-.013-.023-.014-.023-.015-.024-.017-.023-.018-.024-.019-.024-.02-.025-.021-.024-.023-.024-.023-.025-.051-.05-.056-.05-.06-.05-.065-.051-.07-.052-.074-.051-.079-.052-.083-.052-.088-.052-.092-.052-.096-.052-.101-.052-.106-.052-.11-.052-.114-.052-.118-.051-.123-.051-.126-.051-.131-.05-.136-.05-.139-.049-.143-.048-.148-.048-.152-.048-.155-.046-.16-.046-.163-.045-.168-.043-.172-.043-.175-.042-.179-.041-.183-.04-.187-.038-.191-.038-.194-.036-.198-.034-.202-.033-.205-.032-.21-.031-.212-.028-.216-.027-.22-.026-.224-.023-.226-.022-.231-.021-.233-.018-.237-.016-.241-.014-.244-.012-.247-.011-.25-.008-.254-.005-.257-.004-.26-.001-.26.001z"></path></symbol></defs><defs><symbol id="mmd8-clock" width="24" height="24"><path transform="scale(.5)" d="M12 2c5.514 0 10 4.486 10 10s-4.486 10-10 10-10-4.486-10-10 4.486-10 10-10zm0-2c-6.627 0-12 5.373-12 12s5.373 12 12 12 12-5.373 12-12-5.373-12-12-12zm5.848 12.459c.202.038.202.333.001.372-1.907.361-6.045 1.111-6.547 1.111-.719 0-1.301-.582-1.301-1.301 0-.512.77-5.447 1.125-7.445.034-.192.312-.181.343.014l.985 6.238 5.394 1.011z"></path></symbol></defs><defs><marker id="mmd8-arrowhead" refX="7.9" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M -1 0 L 10 5 L 0 10 z"></path></marker></defs><defs><marker id="mmd8-crosshead" markerWidth="15" markerHeight="8" orient="auto" refX="4" refY="4.5"><path fill="none" stroke="#000000" stroke-width="1pt" d="M 1,2 L 6,7 M 6,2 L 1,7" style="stroke-dasharray: 0, 0;"></path></marker></defs><defs><marker id="mmd8-filled-head" refX="15.5" refY="7" markerWidth="20" markerHeight="28" orient="auto"><path d="M 18,7 L9,13 L14,7 L9,1 Z"></path></marker></defs><defs><marker id="mmd8-sequencenumber" refX="15" refY="15" markerWidth="60" markerHeight="40" orient="auto"><circle cx="15" cy="15" r="6"></circle></marker></defs><defs><marker id="mmd8-solidTopArrowHead" refX="7.9" refY="7.25" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M 0 0 L 10 8 L 0 8 z"></path></marker></defs><defs><marker id="mmd8-solidBottomArrowHead" refX="7.9" refY="0.75" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M 0 0 L 10 0 L 0 8 z"></path></marker></defs><defs><marker id="mmd8-stickTopArrowHead" refX="7.5" refY="7" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M 0 0 L 7 7" stroke="black" stroke-width="1.5" fill="none"></path></marker></defs><defs><marker id="mmd8-stickBottomArrowHead" refX="7.5" refY="0" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto-start-reverse"><path d="M 0 7 L 7 0" stroke="black" stroke-width="1.5" fill="none"></path></marker></defs><text x="174" y="80" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-family: Helvetica, Arial, sans-serif; font-size: 16px; font-weight: 400;">pipe(fds)</text><line x1="76" y1="111" x2="271" y2="111" class="messageLine0" data-et="message" data-id="i0" data-from="P" data-to="K" stroke-width="2" stroke="none" marker-end="url(#mmd8-arrowhead)" style="fill: none;"></line><text x="174" y="126" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-family: Helvetica, Arial, sans-serif; font-size: 16px; font-weight: 400;">fork()</text><line x1="76" y1="157" x2="271" y2="157" class="messageLine0" data-et="message" data-id="i1" data-from="P" data-to="K" stroke-width="2" stroke="none" marker-end="url(#mmd8-arrowhead)" style="fill: none;"></line><text x="414" y="172" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-family: Helvetica, Arial, sans-serif; font-size: 16px; font-weight: 400;">copy of parent (fork returns 0)</text><line x1="276" y1="203" x2="552" y2="203" class="messageLine1" data-et="message" data-id="i2" data-from="K" data-to="C" stroke-width="2" stroke="none" marker-end="url(#mmd8-arrowhead)" style="stroke-dasharray: 3, 3; fill: none;"></line><text x="417" y="218" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-family: Helvetica, Arial, sans-serif; font-size: 16px; font-weight: 400;">dup2(write end, stdout)</text><line x1="555" y1="249" x2="279" y2="249" class="messageLine0" data-et="message" data-id="i3" data-from="C" data-to="K" stroke-width="2" stroke="none" marker-end="url(#mmd8-arrowhead)" style="fill: none;"></line><text x="417" y="264" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-family: Helvetica, Arial, sans-serif; font-size: 16px; font-weight: 400;">execvp("ls")</text><line x1="555" y1="295" x2="279" y2="295" class="messageLine0" data-et="message" data-id="i4" data-from="C" data-to="K" stroke-width="2" stroke="none" marker-end="url(#mmd8-arrowhead)" style="fill: none;"></line><text x="317" y="310" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-family: Helvetica, Arial, sans-serif; font-size: 16px; font-weight: 400;">ls output through the pipe</text><line x1="555" y1="341" x2="79" y2="341" class="messageLine1" data-et="message" data-id="i5" data-from="C" data-to="P" stroke-width="2" stroke="none" marker-end="url(#mmd8-arrowhead)" style="stroke-dasharray: 3, 3; fill: none;"></line><text x="174" y="356" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-family: Helvetica, Arial, sans-serif; font-size: 16px; font-weight: 400;">waitpid(child)</text><line x1="76" y1="387" x2="271" y2="387" class="messageLine0" data-et="message" data-id="i6" data-from="P" data-to="K" stroke-width="2" stroke="none" marker-end="url(#mmd8-arrowhead)" style="fill: none;"></line><text x="177" y="402" text-anchor="middle" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="font-family: Helvetica, Arial, sans-serif; font-size: 16px; font-weight: 400;">exit status</text><line x1="274" y1="433" x2="79" y2="433" class="messageLine1" data-et="message" data-id="i7" data-from="K" data-to="P" stroke-width="2" stroke="none" marker-end="url(#mmd8-arrowhead)" style="stroke-dasharray: 3, 3; fill: none;"></line></svg></div></div>
@@ -2863,7 +2883,8 @@ int main(void) {
 <p>That's what your shell does for <code>ls -1 / | wc -l</code>. Close the pipe ends you don't use, or the reader never sees end-of-file. And <code>_exit</code> (not <code>exit</code>) in a failed child avoids flushing the parent's copied stdio buffers twice.</p>
 <h4 id="signals">Signals</h4>
 <p>A <strong>signal</strong> is an asynchronous notification: <code>SIGINT</code> when you press Ctrl+C, <code>SIGTERM</code> when asked to stop, <code>SIGSEGV</code> on a bad memory access. You can catch most of them, but a signal handler may run <em>between any two instructions</em>, so it should only set a flag:</p>
-<pre><code class="language-c">#include &lt;signal.h&gt;
+<pre><code class="language-c">#define _POSIX_C_SOURCE 200809L   /* expose POSIX APIs when compiling with -std=c17 on Linux */
+#include &lt;signal.h&gt;
 #include &lt;stdio.h&gt;
 #include &lt;unistd.h&gt;
 
@@ -2874,7 +2895,8 @@ static void on_sigint(int sig) { (void)sig; stop = 1; }
 int main(void) {
     struct sigaction sa = {0};
     sa.sa_handler = on_sigint;
-    sigaction(SIGINT, &amp;sa, NULL);
+    sigemptyset(&amp;sa.sa_mask);
+    if (sigaction(SIGINT, &amp;sa, NULL) &lt; 0) { perror("sigaction"); return 1; }
 
     int ticks = 0;
     while (!stop) { sleep(1); printf("tick %d\n", ++ticks); }
@@ -2882,7 +2904,7 @@ int main(void) {
     return 0;
 }
 </code></pre>
-<p><code>volatile sig_atomic_t</code> is the one type the standard guarantees is safe to write from a handler (Section 15). Calling <code>printf</code> or <code>malloc</code> <em>inside</em> a handler is unsafe; only <strong>async-signal-safe</strong> functions (like <code>write</code>) are allowed. Prefer <code>sigaction</code> over the older <code>signal()</code>, whose behavior varies between systems.</p>
+<p><code>volatile sig_atomic_t</code> is the one type the standard guarantees is safe to write from a handler (Section 15). Calling <code>printf</code> or <code>malloc</code> <em>inside</em> a handler is unsafe; only <strong>async-signal-safe</strong> functions (like <code>write</code>) are allowed. Prefer <code>sigaction</code> over the older <code>signal()</code>, whose behavior varies between systems. And notice <code>#define _POSIX_C_SOURCE 200809L</code> at the very top: on Linux (glibc), strict <code>-std=c17</code> hides POSIX extensions inside standard C headers (<code>sigaction</code> in <code>&lt;signal.h&gt;</code>, <code>getline</code> in <code>&lt;stdio.h&gt;</code>, <code>clock_gettime</code> in <code>&lt;time.h&gt;</code>) unless you opt in with a feature test macro before the first <code>#include</code>.</p>
 <div class="callout try">
 <p><strong>Try It Yourself (4 mins):</strong> Build the <code>cat</code> clone and run it on itself (<code>./mycat mycat.c</code>). Change <code>"ls", "-1", "/"</code> in the fork example to run <code>"date"</code>. Build the signal program, run it, and press Ctrl+C after a few ticks. Then try <code>kill -TERM &lt;pid&gt;</code> from another terminal: it dies immediately because we didn't catch <code>SIGTERM</code>.</p>
 </div>
@@ -2893,13 +2915,31 @@ int main(void) {
 <h4 id="the-server-recipe">The Server Recipe</h4>
 <p><code>socket</code> (make one) → <code>bind</code> (claim an address and port) → <code>listen</code> → <code>accept</code> (wait for a client, get a new socket for it) → <code>read</code>/<code>write</code> → <code>close</code>.</p>
 <p>Here's a tiny TCP echo server that handles one client at a time:</p>
-<pre><code class="language-c">#include &lt;arpa/inet.h&gt;
+<pre><code class="language-c">#define _POSIX_C_SOURCE 200809L
+#include &lt;arpa/inet.h&gt;
+#include &lt;errno.h&gt;
 #include &lt;netinet/in.h&gt;
+#include &lt;signal.h&gt;
 #include &lt;stdio.h&gt;
 #include &lt;sys/socket.h&gt;
 #include &lt;unistd.h&gt;
 
+static int write_all(int fd, const char *buf, size_t len) {
+    while (len &gt; 0) {
+        ssize_t w = write(fd, buf, len);
+        if (w &lt; 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        buf += w;
+        len -= (size_t)w;
+    }
+    return 0;
+}
+
 int main(void) {
+    signal(SIGPIPE, SIG_IGN);   /* don't die if a client disconnects mid-write */
+
     int srv = socket(AF_INET, SOCK_STREAM, 0);
     if (srv &lt; 0) { perror("socket"); return 1; }
 
@@ -2909,7 +2949,7 @@ int main(void) {
     struct sockaddr_in addr = {0};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(5555);                     /* host-to-network byte order */
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);   /* 127.0.0.1 only: safe for testing */
+    inet_pton(AF_INET, "127.0.0.1", &amp;addr.sin_addr); /* loopback only: safe for testing */
 
     if (bind(srv, (struct sockaddr *)&amp;addr, sizeof addr) &lt; 0) { perror("bind"); return 1; }
     if (listen(srv, 8) &lt; 0) { perror("listen"); return 1; }
@@ -2920,8 +2960,9 @@ int main(void) {
         if (client &lt; 0) { perror("accept"); continue; }
         char buf[1024];
         ssize_t n;
-        while ((n = read(client, buf, sizeof buf)) &gt; 0)
-            write(client, buf, (size_t)n);           /* echo it back */
+        while ((n = read(client, buf, sizeof buf)) &gt; 0) {
+            if (write_all(client, buf, (size_t)n) &lt; 0) break;  /* client gone or error */
+        }
         close(client);
     }
 }
@@ -2929,8 +2970,10 @@ int main(void) {
 <p>Test it from another terminal with <code>nc 127.0.0.1 5555</code>, type a line, and watch it come back.</p>
 <p>Things to notice:</p>
 <ul>
-<li><strong><code>htons</code>/<code>htonl</code></strong> convert numbers to network byte order (big-endian, Section 20).</li>
-<li><strong>Binding to <code>INADDR_LOOPBACK</code></strong> means only this machine can connect. <code>INADDR_ANY</code> would expose it to your network; don't do that with toy code.</li>
+<li><strong>Ignoring <code>SIGPIPE</code></strong> is mandatory in POSIX network servers: without it, writing to a socket after a client abruptly disconnects kills the entire server process. With <code>SIG_IGN</code>, <code>write</code> returns <code>-1</code> (<code>EPIPE</code>) so the server just closes that client and keeps running.</li>
+<li><strong><code>write_all</code> handles partial writes</strong> on TCP sockets, which can legally send fewer bytes than you asked for when kernel buffers fill up.</li>
+<li><strong><code>htons</code>/<code>htonl</code></strong> convert numbers to network byte order (big-endian, Section 20), and <strong><code>inet_pton</code></strong> parses an IP address string straight into network byte order.</li>
+<li><strong>Binding to <code>127.0.0.1</code></strong> (loopback) means only this machine can connect. <code>INADDR_ANY</code> would expose it to your network; don't do that with toy code.</li>
 <li>For clients, and for code that supports both IPv4 and IPv6, use <strong><code>getaddrinfo()</code></strong> to turn a hostname like <code>example.com</code> into addresses instead of filling in structs by hand.</li>
 <li>Real servers handle many clients with threads or event loops built on <code>poll</code>, <code>epoll</code> (Linux) or <code>kqueue</code> (macOS/BSD).</li>
 </ul>
@@ -3057,13 +3100,18 @@ void *alloc_records(size_t count, size_t rec_size) {
 </ol>
 <h4 id="hardening-flags">Hardening Flags</h4>
 <p>These make bugs harder to exploit. They don't fix bugs:</p>
-<pre><code class="language-bash">cc -O2 -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fPIE -pie \
+<pre><code class="language-bash"># Linux (add -pie only at link time; -U avoids redefinition warnings on distros that predefine it)
+cc -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fPIE -pie \
+   -Wformat=2 -Werror=format-security ...
+
+# macOS (PIE is already on by default, and clang warns on -pie; Apple SDK supports up to level 2)
+cc -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
    -Wformat=2 -Werror=format-security ...
 </code></pre>
 <ul>
-<li><strong><code>_FORTIFY_SOURCE</code></strong> swaps in checked versions of <code>memcpy</code>, <code>strcpy</code> and friends when sizes are known at compile time (needs <code>-O1</code> or higher; level 3 is newer and catches more).</li>
+<li><strong><code>_FORTIFY_SOURCE</code></strong> swaps in checked versions of <code>memcpy</code>, <code>strcpy</code> and friends when buffer sizes can be determined (needs <code>-O1</code> or higher; <code>-U_FORTIFY_SOURCE</code> first avoids redefinition warnings on Linux distros that already set it by default, and level 3 requires glibc 2.34+).</li>
 <li><strong><code>-fstack-protector-strong</code></strong> puts a "canary" value before the return address and aborts if it gets overwritten.</li>
-<li><strong>PIE</strong> (position-independent executables) lets ASLR randomize where your code lives.</li>
+<li><strong>PIE</strong> (position-independent executables) lets ASLR randomize where your code lives (<code>-fPIE</code> when compiling, <code>-pie</code> when linking on Linux; on by default on macOS).</li>
 <li>The OpenSSF publishes a maintained "Compiler Options Hardening Guide for C and C++" worth bookmarking.</li>
 </ul>
 <h4 id="cert-c">CERT C</h4>
@@ -3175,7 +3223,7 @@ void led_toggle(void) {
 <p>The alternative: <strong>allocate everything statically</strong> at compile time (global or <code>static</code> arrays sized for the worst case), or use fixed-size <strong>memory pools</strong> where every block is the same size. The linker then tells you at build time whether everything fits.</p>
 <h4 id="other-embedded-realities">Other Embedded Realities</h4>
 <ul>
-<li><strong>Interrupts:</strong> hardware events call an <strong>ISR</strong> (interrupt service routine). Like signal handlers (Section 31), keep them tiny, and share data with the main loop through <code>volatile</code> variables, disabling interrupts briefly around multi-byte updates.</li>
+<li><strong>Interrupts:</strong> hardware events call an <strong>ISR</strong> (interrupt service routine). Like signal handlers (Section 31), keep them tiny, and share data with the main loop through <code>volatile</code> variables. Disable interrupts briefly (or use <code>&lt;stdatomic.h&gt;</code> / hardware atomic registers) around <strong>both</strong> multi-byte updates and any read-modify-write (<code>count++</code>, <code>flags |= BIT</code>, <code>ODR ^= mask</code>), since even a single-word read-modify-write takes multiple instructions and can race with an ISR.</li>
 <li><strong>Cross-compiling:</strong> you build on your laptop for a different CPU, with a toolchain like <code>arm-none-eabi-gcc</code>, and flash the result onto the board.</li>
 <li><strong>No OS (bare metal)</strong> or a small <strong>RTOS</strong> (real-time operating system) such as FreeRTOS or Zephyr.</li>
 </ul>
