@@ -2288,13 +2288,31 @@ Every web server, database and chat app talks over **sockets**, the POSIX API fo
 
 Here's a tiny TCP echo server that handles one client at a time:
 ```c
+#define _POSIX_C_SOURCE 200809L
 #include <arpa/inet.h>
+#include <errno.h>
 #include <netinet/in.h>
+#include <signal.h>
 #include <stdio.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+static int write_all(int fd, const char *buf, size_t len) {
+    while (len > 0) {
+        ssize_t w = write(fd, buf, len);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        buf += w;
+        len -= (size_t)w;
+    }
+    return 0;
+}
+
 int main(void) {
+    signal(SIGPIPE, SIG_IGN);   /* don't die if a client disconnects mid-write */
+
     int srv = socket(AF_INET, SOCK_STREAM, 0);
     if (srv < 0) { perror("socket"); return 1; }
 
@@ -2304,7 +2322,7 @@ int main(void) {
     struct sockaddr_in addr = {0};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(5555);                     /* host-to-network byte order */
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);   /* 127.0.0.1 only: safe for testing */
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr); /* loopback only: safe for testing */
 
     if (bind(srv, (struct sockaddr *)&addr, sizeof addr) < 0) { perror("bind"); return 1; }
     if (listen(srv, 8) < 0) { perror("listen"); return 1; }
@@ -2315,8 +2333,9 @@ int main(void) {
         if (client < 0) { perror("accept"); continue; }
         char buf[1024];
         ssize_t n;
-        while ((n = read(client, buf, sizeof buf)) > 0)
-            write(client, buf, (size_t)n);           /* echo it back */
+        while ((n = read(client, buf, sizeof buf)) > 0) {
+            if (write_all(client, buf, (size_t)n) < 0) break;  /* client gone or error */
+        }
         close(client);
     }
 }
@@ -2325,8 +2344,10 @@ Test it from another terminal with `nc 127.0.0.1 5555`, type a line, and watch i
 
 Things to notice:
 
-- **`htons`/`htonl`** convert numbers to network byte order (big-endian, Section 20).
-- **Binding to `INADDR_LOOPBACK`** means only this machine can connect. `INADDR_ANY` would expose it to your network; don't do that with toy code.
+- **Ignoring `SIGPIPE`** is mandatory in POSIX network servers: without it, writing to a socket after a client abruptly disconnects kills the entire server process. With `SIG_IGN`, `write` returns `-1` (`EPIPE`) so the server just closes that client and keeps running.
+- **`write_all` handles partial writes** on TCP sockets, which can legally send fewer bytes than you asked for when kernel buffers fill up.
+- **`htons`/`htonl`** convert numbers to network byte order (big-endian, Section 20), and **`inet_pton`** parses an IP address string straight into network byte order.
+- **Binding to `127.0.0.1`** (loopback) means only this machine can connect. `INADDR_ANY` would expose it to your network; don't do that with toy code.
 - For clients, and for code that supports both IPv4 and IPv6, use **`getaddrinfo()`** to turn a hostname like `example.com` into addresses instead of filling in structs by hand.
 - Real servers handle many clients with threads or event loops built on `poll`, `epoll` (Linux) or `kqueue` (macOS/BSD).
 
