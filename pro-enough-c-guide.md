@@ -1842,8 +1842,8 @@ int main(int argc, char *argv[]) {
         const char *v = kv_get(t, argv[3]);
         if (v) puts(v); else rc = 1;
     } else if (strcmp(cmd, "set") == 0 && argc == 5) {
-        if (strchr(argv[3], '\t') || strchr(argv[4], '\n')) {
-            fprintf(stderr, "keys can't contain tabs; values can't contain newlines\n");
+        if (strpbrk(argv[3], "\t\r\n") || strpbrk(argv[4], "\r\n")) {
+            fprintf(stderr, "keys can't contain tabs or line breaks; values can't contain line breaks\n");
             rc = 2;
         } else if (kv_set(t, argv[3], argv[4]) != 0 || store_save(t, path) != 0) {
             perror("save"); rc = 1;
@@ -1860,7 +1860,7 @@ int main(int argc, char *argv[]) {
     return rc;
 }
 ```
-`argv[0]` is the program's name, `argv[1]` the file, `argv[2]` the command. Exit codes follow Unix tradition: `0` success, `1` "not found or failed," `2` "you used it wrong," so scripts can test them (`if ./kvs db.tsv get lang; then ...`). Every path, success or failure, reaches `kv_free(t)`. Values are checked for tabs and newlines because those characters would corrupt the file format: **validate input at the boundary**.
+`argv[0]` is the program's name, `argv[1]` the file, `argv[2]` the command. Exit codes follow Unix tradition: `0` success, `1` "not found or failed," `2` "you used it wrong," so scripts can test them (`if ./kvs db.tsv get lang; then ...`). Every path, success or failure, reaches `kv_free(t)`. Keys are rejected if they contain tabs or line breaks (`\r`/`\n`), and values if they contain line breaks—otherwise a newline in a key could inject a fake record, and a `\r` would truncate the line on reload: **validate input at the boundary**.
 
 ---
 
